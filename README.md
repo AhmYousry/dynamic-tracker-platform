@@ -1,113 +1,156 @@
-# Dynamic Tracker Platform — Backend API
+# Dynamic Tracker Platform
 
-Production-ready backend for a flexible personal-tracking platform. Users
-create trackers from templates or build custom ones with dynamic fields, log
-entries, configure goals/reminders, view analytics, build custom dashboards,
-and track streaks.
+Production-ready backend API for a flexible personal-tracking platform.
+
+Users create trackers from templates or build custom ones with dynamic fields, log entries, set goals and reminders, view analytics, build dashboards from widgets, and track streaks.
 
 ## Stack
 
-| Layer        | Choice                                      |
-|--------------|---------------------------------------------|
-| Web          | FastAPI + Uvicorn                           |
-| Validation   | Pydantic v2 / pydantic-settings             |
-| Database     | PostgreSQL 16, async SQLAlchemy 2.0, asyncpg|
-| Migrations   | Alembic (async)                             |
-| Cache/queue  | Redis 7                                     |
-| Container    | Docker + Docker Compose                     |
-| Logging      | structlog                                   |
-| Auth         | JWT (access + refresh) — added next phase   |
+| Layer        | Choice                                       |
+|--------------|----------------------------------------------|
+| Web          | FastAPI + Uvicorn                            |
+| Validation   | Pydantic v2 / pydantic-settings              |
+| Database     | PostgreSQL 16, async SQLAlchemy 2.0, asyncpg |
+| Migrations   | Alembic (async)                              |
+| Cache        | Redis 7                                      |
+| Auth         | JWT (access + refresh tokens)                |
+| Container    | Docker + Docker Compose                      |
+| Logging      | structlog                                    |
+| Testing      | pytest + pytest-asyncio                      |
+| Linting      | ruff + mypy (strict)                         |
 
 ## Architecture
 
-Modular monolith — each feature lives under `app/modules/<name>/` with its
-own `models.py`, `repositories.py`, `services.py`, `schemas.py`, `routes.py`.
-Cross-cutting concerns live in `app/core`, `app/database`, `app/middleware`,
-`app/dependencies`, and `app/shared`.
+Modular monolith. Each feature lives under `app/modules/<name>/` with its own `models.py`, `repositories.py`, `services.py`, `schemas.py`, and `routes.py`.
 
 ```
 app/
-├── core/          # config, logging, redis client
-├── database/      # base, async session, mixins, types, model registry
-├── middleware/    # request id, logging, rate limit, security headers
-├── dependencies/  # FastAPI deps: db session, redis, pagination
-├── shared/        # base schemas, repository, exceptions, health
-├── modules/       # feature modules (auth, users, trackers, ...)
-├── router.py      # v1 router aggregation
-└── main.py        # FastAPI app factory + lifespan
+├── core/            # config, logging, redis client, openapi metadata
+├── database/        # async session, base model, types, enums
+├── middleware/      # request id, structured logging, rate limiting, security headers
+├── dependencies/    # FastAPI deps: db session, redis, pagination
+├── shared/          # base schemas, generic repository, exceptions, health probes
+├── modules/         # feature modules (see below)
+├── router.py        # v1 router aggregation
+└── main.py          # app factory + lifespan
 ```
 
-## Quick start
+## Features
+
+| Module                | Description                                         |
+|-----------------------|-----------------------------------------------------|
+| `auth`                | Registration, login, token refresh, logout           |
+| `users`               | Profile, credentials, theme, notifications, prefs    |
+| `tracker_categories`  | Template taxonomy (admin-managed)                    |
+| `templates`           | Browse and clone tracker templates                   |
+| `trackers`            | Custom trackers: CRUD, archive, search, sort         |
+| `entries`             | Typed, validated entry values per tracker            |
+| `goals`               | Targets with progress tracking and statistics        |
+| `reminders`           | Scheduled reminders (daily / weekly / monthly)       |
+| `favorites`           | Favorite trackers                                    |
+| `streaks`             | Consecutive-day streaks and achievement badges       |
+| `analytics`           | Field-type-aware analytics and trend data            |
+| `widgets`             | Composable dashboard widgets                         |
+
+## API Reference
+
+All feature endpoints live under `/api/v1`. Swagger UI and ReDoc are available in non-production environments.
+
+### Authentication
+
+Bearer JWT. Obtain tokens via `POST /api/v1/auth/login`, then pass the access token as `Authorization: Bearer <token>`.
+
+| Method | Path                        | Description                                |
+|--------|-----------------------------|--------------------------------------------|
+| POST   | `/api/v1/auth/register`     | Create a new account                       |
+| POST   | `/api/v1/auth/login`        | Get access + refresh token pair            |
+| POST   | `/api/v1/auth/refresh`      | Rotate refresh token for a new pair        |
+| POST   | `/api/v1/auth/logout`       | Revoke a refresh token                     |
+| POST   | `/api/v1/auth/logout-all`   | Revoke all active sessions                 |
+| GET    | `/api/v1/auth/me`           | Return the authenticated user              |
+
+### Health
+
+| Method | Path             | Description                                |
+|--------|------------------|--------------------------------------------|
+| GET    | `/health`        | Liveness — process is up                   |
+| GET    | `/health/live`   | Alias for orchestrators                    |
+| GET    | `/health/ready`  | Readiness — checks Postgres + Redis        |
+
+### Conventions
+
+- **Errors:** `{"error": {"code", "message", "details?"}}`
+- **Lists:** paginated via `Page` envelope (`items`, `total`, `page`, `size`, `pages`, `has_next`, `has_prev`)
+- **Sorting:** `?sort=field` or `?sort=-field` (descending), comma-separated for multiple
+- **Tracing:** every response carries an `X-Request-ID` header
+
+## Getting Started
+
+### Docker (recommended)
 
 ```bash
-# 1. Configure environment
 cp .env.example .env
-# Edit SECRET_KEY (run: python -c "import secrets; print(secrets.token_urlsafe(64))")
+# edit .env — generate SECRET_KEY:
+#   python -c "import secrets; print(secrets.token_urlsafe(64))"
 
-# 2. Start everything
 docker compose up --build
-
-# 3. Verify
-curl http://localhost:8000/health
-curl http://localhost:8000/health/ready
-# OpenAPI docs: http://localhost:8000/docs
 ```
 
-## Local development (without Docker)
+API runs at `http://localhost:8000`. Docs at `http://localhost:8000/docs`.
+
+### Local Development
 
 ```bash
 python -m venv venv
-# Windows
-venv\Scripts\activate
-# macOS / Linux
-source venv/bin/activate
+venv\Scripts\activate          # Windows
+source venv/bin/activate       # macOS / Linux
 
 pip install -r requirements.txt
 
-# Bring up dependencies only
+# start only Postgres + Redis
 docker compose up -d postgres redis
 
-# Run migrations
+# apply migrations
 alembic upgrade head
 
-# Run the API with reload
+# run with hot reload
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-## Endpoints (phase 1)
+### Environment Variables
 
-| Method | Path             | Purpose                                |
-|--------|------------------|----------------------------------------|
-| GET    | `/health`        | Liveness — process is up               |
-| GET    | `/health/live`   | Alias of `/health` for orchestrators   |
-| GET    | `/health/ready`  | Readiness — checks Postgres + Redis    |
-| GET    | `/docs`          | Swagger UI (non-production only)       |
-| GET    | `/redoc`         | ReDoc (non-production only)            |
+Copy `.env.example` to `.env` and fill in the values. Key variables:
 
-Feature endpoints (`/api/v1/*`) come online as their modules ship.
+| Variable             | Description                          | Default                        |
+|----------------------|--------------------------------------|--------------------------------|
+| `SECRET_KEY`         | JWT signing key (64+ chars)          | **required**                   |
+| `POSTGRES_HOST`      | Database host                        | `postgres` (Docker) / `localhost` |
+| `POSTGRES_PASSWORD`  | Database password                    | **required**                   |
+| `REDIS_HOST`         | Redis host                           | `redis` (Docker) / `localhost` |
+| `CORS_ORIGINS`       | Comma-separated allowed origins      | `http://localhost:3000`        |
+| `RATE_LIMIT_PER_MINUTE` | Requests per minute per IP        | `120`                          |
 
-## Tests
+Full list in `.env.example`.
+
+## Testing
 
 ```bash
 pytest
 ```
 
-## Migrations
+## Database Migrations
 
 ```bash
-# After adding ORM models — autogenerate the migration
+# autogenerate after model changes
 alembic revision --autogenerate -m "describe the change"
 
-# Apply
+# apply
 alembic upgrade head
 
-# Roll back one revision
+# rollback one revision
 alembic downgrade -1
 ```
 
-## Roadmap
+## License
 
-- **Phase 2** — auth + users
-- **Phase 3** — tracker_categories, templates, trackers, entries
-- **Phase 4** — goals, reminders, streaks, favorites
-- **Phase 5** — analytics, dashboard, widgets
+Proprietary.
